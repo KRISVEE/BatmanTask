@@ -549,6 +549,7 @@
                 }
             };
 
+            // MODIFIED: Robust Error Handling for Sign-In
             const handleSignIn = async () => {
                 if (!auth) {
                     alert("Firebase Config not found! Edit the HTML file to enable Google Auth.");
@@ -557,7 +558,19 @@
                 try {
                     await auth.signInWithPopup(googleProvider);
                 } catch (err) {
-                    console.error(err);
+                    console.error("Login Error:", err);
+                    
+                    // Handle specific Firebase Auth errors
+                    if (err.code === 'auth/unauthorized-domain') {
+                        alert(`Login Failed: Domain not authorized.\n\nTo fix this:\n1. Go to Firebase Console -> Authentication -> Settings -> Authorized Domains.\n2. Add this domain: ${window.location.hostname}`);
+                    } else if (err.code === 'auth/operation-not-allowed') {
+                        alert("Login Failed: Google Sign-in is not enabled in Firebase Console.");
+                    } else if (err.code === 'auth/popup-closed-by-user') {
+                        // User closed the popup, no need to alert error
+                        console.log("User closed login popup");
+                    } else {
+                        alert(`Login Error: ${err.message}`);
+                    }
                 }
             };
 
