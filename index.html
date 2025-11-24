@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Bat-Board | Sync & Mobile</title>
+    <title>Bat-Board | Sync Fixed</title>
     
     <!-- TAILWIND CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -40,27 +40,21 @@
         }
     </script>
     <style>
-        body { background-color: #050505; color: #e2e8f0; overflow: hidden; /* Prevent body scroll, handle inside app */ }
+        /* FIXED: Use dvh for mobile browsers to prevent nav bar cutting off */
+        body { background-color: #050505; color: #e2e8f0; overflow: hidden; height: 100dvh; width: 100vw; }
+        
         /* Custom Scrollbar */
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: #0f172a; }
         ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #0ea5e9; }
         .glass-panel { background: rgba(30, 41, 59, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(148, 163, 184, 0.1); }
-        .neon-text { text-shadow: 0 0 5px rgba(14, 165, 233, 0.5); }
-        .neon-border { box-shadow: 0 0 5px rgba(14, 165, 233, 0.3); }
         
         /* Focus Mode Overlay */
         .focus-overlay {
-            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100dvh;
             background: rgba(5, 5, 5, 0.98); z-index: 999;
             display: flex; align-items: center; justify-content: center;
-        }
-        
-        /* Mobile specific adjustments */
-        @media (max-width: 768px) {
-            .mobile-hide { display: none; }
-            .mobile-col-h { height: calc(100vh - 130px); } /* Adjust for header + bottom nav */
         }
 
         /* Confetti Canvas */
@@ -167,14 +161,7 @@
                 firebase.initializeApp(FIREBASE_CONFIG);
                 auth = firebase.auth();
                 firestore = firebase.firestore();
-                // Enable offline persistence for Firestore
-                firestore.enablePersistence({ synchronizeTabs: true }).catch(err => {
-                    if (err.code == 'failed-precondition') {
-                        console.log("Persistence failed: Multiple tabs open");
-                    } else if (err.code == 'unimplemented') {
-                        console.log("Persistence not supported by browser");
-                    }
-                });
+                firestore.enablePersistence({ synchronizeTabs: true }).catch(err => console.log(err.code));
                 googleProvider = new firebase.auth.GoogleAuthProvider();
             }
         } catch (e) {
@@ -288,7 +275,6 @@
                         </div>
                     )}
 
-                    {/* Subtasks - Visible if expanded or few items */}
                     {(expanded || task.subtasks.length > 0) && (
                         <div className="space-y-2 mt-2 pt-2 border-t border-slate-700/50">
                              {task.subtasks.map(sub => (
@@ -356,7 +342,6 @@
                         </button>
                         <button onClick={() => setTimerMode(mode)} className="px-4 bg-slate-800 rounded hover:bg-slate-700 text-slate-300">↺</button>
                     </div>
-                    {mode === 'tiny' && <p className="text-[10px] text-center mt-3 text-slate-400 animate-pulse">Just 5 minutes. Initiate Protocol.</p>}
                 </div>
             );
         };
@@ -369,7 +354,7 @@
             const [xpToasts, setXpToasts] = useState([]);
             
             // UI State
-            const [activeTab, setActiveTab] = useState('today'); // mobile tab: backlog, today, done, protocol
+            const [activeTab, setActiveTab] = useState('today');
             const [captureOpen, setCaptureOpen] = useState(false);
             const [captureText, setCaptureText] = useState("");
             const [energyLevel, setEnergyLevel] = useState('med');
@@ -387,34 +372,51 @@
                 // 2. Auth Listener & Cloud Sync
                 let unsubscribe = () => {};
                 if(auth) {
-                    auth.onAuthStateChanged(u => {
+                    auth.onAuthStateChanged(async (u) => {
                         setUser(u);
                         if(u) {
-                            // Sync Logic: Real-time listener
+                            // Check for local data that needs uploading (Initial Sync)
+                            const localTasks = await dbOps.getAllTasks();
+                            const localXp = await dbOps.getMeta('xp');
+                            
                             const tasksRef = firestore.collection('users').doc(u.uid).collection('tasks');
                             const metaRef = firestore.collection('users').doc(u.uid).collection('meta').doc('stats');
-
+                            
+                            // SYNC LISTENER
                             unsubscribe = tasksRef.onSnapshot(snapshot => {
                                 const cloudTasks = snapshot.docs.map(doc => doc.data());
-                                // Simple strategy: Cloud truth wins if exists, otherwise merge
-                                if (cloudTasks.length > 0) setTasks(cloudTasks);
+                                // FIXED: Trust cloud completely if logged in.
+                                // If cloud is empty but we have local, we handle that below in 'Initial Sync'
+                                if (cloudTasks.length > 0 || snapshot.metadata.hasPendingWrites) {
+                                    setTasks(cloudTasks);
+                                }
                             });
 
+                            // ONE-TIME: If cloud is empty but local has data, push local to cloud
+                            const snap = await tasksRef.get();
+                            if (snap.empty && localTasks && localTasks.length > 0) {
+                                console.log("Uploading local tasks to cloud...");
+                                localTasks.forEach(t => tasksRef.doc(t.id).set(t));
+                            }
+                            
                             // Sync Meta
                             metaRef.onSnapshot(doc => {
                                 if(doc.exists) {
                                     const data = doc.data();
-                                    if(data.xp) setXp(data.xp);
-                                    if(data.streak) setStreak(data.streak);
+                                    setXp(data.xp || 0);
+                                    setStreak(data.streak || 0);
+                                } else if (localXp > 0) {
+                                    // Push local XP if cloud empty
+                                    metaRef.set({ xp: localXp, streak: 0, lastActive: new Date().toISOString() });
                                 }
                             });
+
                         } else {
                             unsubscribe();
                         }
                     });
                 }
                 
-                // Keyboard
                 const handleKey = (e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
                         e.preventDefault();
@@ -434,13 +436,6 @@
                 setTasks(t || []);
                 const savedXp = await dbOps.getMeta('xp');
                 if(savedXp) setXp(savedXp);
-                // Basic streak calc
-                const last = await dbOps.getMeta('lastActiveDate');
-                const strk = await dbOps.getMeta('streak');
-                if(strk && last) {
-                    const diff = (new Date() - new Date(last)) / (1000*60*60*24);
-                    setStreak(diff > 2 ? 0 : strk); // Reset if missed > 1 day
-                }
             };
 
             // --- ACTIONS ---
@@ -493,7 +488,6 @@
                 setTasks(ts => ts.map(t => t.id === task.id ? task : t));
                 await syncTaskToCloud(task);
                 
-                // Gamification Trigger
                 if (task.status === 'done' && prev?.status !== 'done') {
                     const bonus = task.tags.includes('exam') ? 50 : 0;
                     incrementXp(50 + bonus, "Mission Complete");
@@ -509,14 +503,10 @@
             const incrementXp = (amt, reason) => {
                 const newXp = xp + amt;
                 setXp(newXp);
-                // Toast
                 const tid = Date.now();
                 setXpToasts(p => [...p, { id: tid, amount: amt, text: reason }]);
                 setTimeout(() => setXpToasts(p => p.filter(t => t.id !== tid)), 2000);
-                
-                // Update Streak if first time today
-                // (Simplified for brevity: assume daily active if XP gained)
-                syncMetaToCloud(newXp, streak); // Pass streak logic properly in real app
+                syncMetaToCloud(newXp, streak);
             };
 
             const handleSignIn = async () => {
@@ -532,10 +522,8 @@
                 }
             };
 
-            // Generator
             const generateDay = () => {
                 let pool = tasks.filter(t => t.status === 'backlog' || t.status === 'today');
-                // Scoring
                 const scored = pool.map(t => {
                     let s = 0;
                     if (t.tags.includes('exam')) s += 50;
@@ -543,7 +531,6 @@
                     return { ...t, score: s };
                 }).sort((a,b) => b.score - a.score);
 
-                // Simple fill
                 let used = 0;
                 let sugg = [];
                 for (let t of scored) {
@@ -559,11 +546,10 @@
             const confirmGen = () => {
                 genSuggestions.forEach(s => updateTask({...s, status: 'today'}));
                 setShowGenModal(false);
-                setActiveTab('today'); // Switch view
+                setActiveTab('today');
                 incrementXp(20, "Protocol Init");
             };
 
-            // Helpers
             const getCol = (c) => tasks.filter(t => t.status === c);
             const rank = getRankData(xp);
             const rankProg = rank.next ? ((xp - rank.threshold) / (rank.next.threshold - rank.threshold)) * 100 : 100;
@@ -578,6 +564,7 @@
                         </div>
                         <span className="bg-slate-800 text-xs px-2 py-1 rounded-full">{getCol(colId).length}</span>
                     </div>
+                    {/* Fixed padding bottom to account for bottom nav */}
                     <div className="flex-1 overflow-y-auto p-3 pb-24 md:pb-4 space-y-3 scrollbar-hide">
                         {getCol(colId).length === 0 && (
                             <div className="text-center py-10 opacity-30">No Missions</div>
@@ -599,7 +586,7 @@
             );
 
             return (
-                <div className="h-screen w-screen flex flex-col relative z-10 text-sm font-sans">
+                <div className="h-full w-full flex flex-col relative z-10 text-sm font-sans">
                     
                     {/* TOASTS */}
                     <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100] pointer-events-none w-full flex flex-col items-center">
@@ -611,7 +598,7 @@
                         ))}
                     </div>
 
-                    {/* HEADER (Responsive) */}
+                    {/* HEADER */}
                     <header className="h-14 flex-none border-b border-slate-800 bg-black/80 backdrop-blur flex items-center justify-between px-4 sticky top-0 z-50">
                         <div className="flex items-center gap-3">
                             <span className="text-2xl">🦇</span>
@@ -620,7 +607,6 @@
                             </div>
                         </div>
                         
-                        {/* Rank Bar (Visible on both) */}
                         <div className="flex-1 max-w-xs mx-4">
                             <div className="flex justify-between text-[9px] text-slate-400 font-bold mb-1">
                                 <span className={rank.color}>{rank.name}</span>
@@ -644,7 +630,7 @@
                     {/* MAIN CONTENT AREA */}
                     <div className="flex-1 flex overflow-hidden">
                         
-                        {/* DESKTOP LAYOUT: 3 COLUMNS */}
+                        {/* DESKTOP LAYOUT */}
                         <div className="hidden md:flex flex-1 overflow-x-auto">
                             <div className="w-80 flex-none border-r border-slate-800 bg-black/20">
                                 {renderColumn('backlog', 'BACKLOG', '📁')}
@@ -657,13 +643,12 @@
                             </div>
                         </div>
 
-                        {/* MOBILE LAYOUT: ACTIVE TAB ONLY */}
-                        <div className="md:hidden flex-1 flex flex-col relative w-full">
+                        {/* MOBILE LAYOUT */}
+                        <div className="md:hidden flex-1 flex flex-col relative w-full h-full">
                             {activeTab === 'backlog' && renderColumn('backlog', 'BACKLOG', '📁')}
                             {activeTab === 'today' && renderColumn('today', 'TODAY', '⚡')}
                             {activeTab === 'done' && renderColumn('done', 'DONE', '✅')}
                             
-                            {/* Mobile Protocol/Stats Tab */}
                             {activeTab === 'protocol' && (
                                 <div className="flex-1 overflow-y-auto p-4 pb-24">
                                     <h2 className="text-bat-neon font-bold mb-4 text-lg">PROTOCOL CENTER</h2>
@@ -689,7 +674,7 @@
                             )}
                         </div>
 
-                        {/* RIGHT RAIL (DESKTOP ONLY) */}
+                        {/* RIGHT RAIL (DESKTOP) */}
                         <div className="hidden md:flex w-80 bg-slate-950 border-l border-slate-800 flex-col p-4 z-20">
                             <Timer onComplete={(t) => incrementXp(Math.floor(t), "Focus")} />
                             <div className="mb-6">
@@ -708,20 +693,20 @@
                     </div>
 
                     {/* MOBILE BOTTOM NAV */}
-                    <div className="md:hidden h-16 bg-slate-950 border-t border-slate-800 flex items-center justify-around px-2 z-50 safe-area-bottom">
-                        <button onClick={()=>setActiveTab('backlog')} className={`flex flex-col items-center p-2 ${activeTab==='backlog'?'text-bat-neon':'text-slate-500'}`}>
+                    <div className="md:hidden h-16 bg-slate-950 border-t border-slate-800 flex items-center justify-around px-2 z-50 fixed bottom-0 left-0 right-0 safe-area-bottom">
+                        <button onClick={()=>setActiveTab('backlog')} className={`flex flex-col items-center p-2 w-full ${activeTab==='backlog'?'text-bat-neon':'text-slate-500'}`}>
                             <span className="text-xl">📁</span>
                             <span className="text-[10px]">Backlog</span>
                         </button>
-                        <button onClick={()=>setActiveTab('today')} className={`flex flex-col items-center p-2 ${activeTab==='today'?'text-bat-neon':'text-slate-500'}`}>
+                        <button onClick={()=>setActiveTab('today')} className={`flex flex-col items-center p-2 w-full ${activeTab==='today'?'text-bat-neon':'text-slate-500'}`}>
                             <span className="text-xl">⚡</span>
                             <span className="text-[10px]">Today</span>
                         </button>
-                        <button onClick={()=>setActiveTab('done')} className={`flex flex-col items-center p-2 ${activeTab==='done'?'text-bat-neon':'text-slate-500'}`}>
+                        <button onClick={()=>setActiveTab('done')} className={`flex flex-col items-center p-2 w-full ${activeTab==='done'?'text-bat-neon':'text-slate-500'}`}>
                             <span className="text-xl">✅</span>
                             <span className="text-[10px]">Done</span>
                         </button>
-                        <button onClick={()=>setActiveTab('protocol')} className={`flex flex-col items-center p-2 ${activeTab==='protocol'?'text-bat-neon':'text-slate-500'}`}>
+                        <button onClick={()=>setActiveTab('protocol')} className={`flex flex-col items-center p-2 w-full ${activeTab==='protocol'?'text-bat-neon':'text-slate-500'}`}>
                             <span className="text-xl">⚙️</span>
                             <span className="text-[10px]">Protocol</span>
                         </button>
